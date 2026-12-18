@@ -2,7 +2,11 @@
 
 Run locally: pip install pygame; python main.py
 Browser: python -m pygbag .
-Artwork is OPTIONAL. Put transparent PNGs in assets/ with names specified below.
+Artwork is OPTIONAL. assets/ has three folders: images/ (stills, backgrounds and
+in-level animations), transition_images/ (story scenes between rounds) and
+sounds/. Animations are numbered files - name_01.png, name_02.png ... (any
+number of images, with or without the leading zero); add or delete frames and
+the game counts them automatically.
 All scene/level/question content is editable near the top of this file.
 
 Controls: mouse to edit boxes and buttons; TAB changes box; ENTER plots;
@@ -14,6 +18,7 @@ import asyncio
 import math
 import os
 import random
+import re
 import sys
 from dataclasses import dataclass
 
@@ -21,7 +26,8 @@ import pygame
 
 # =========================== EDITABLE CONFIGURATION ==========================
 W, H = 1100, 660
-DEV_MODE = False  # True enables teacher/developer shortcuts (F5-F11, Shift+3..6 jump between rounds)
+DEV_MODE = False  # True enables teacher/developer shortcuts: ] next stage, [ previous stage,
+                  # \ stage list (click any round or scene), plus F5-F11 and Shift+3..6
 FPS = 60
 SIMULATED_GRAVITY = 25.0  # World units/s^2, downward for jumps and upward for controlled dives.
 GROUND_Y = 515
@@ -30,27 +36,105 @@ ORIGIN_X, ORIGIN_Y = W // 2, H // 2  # (0, 0) centered in the graph area
 START_X = 105
 EXIT_X = W - 5
 ASSET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets')
+# Artwork and audio live in these sub-folders of assets/ (any nested folder also works):
+#   images/            still pictures, level backgrounds and in-level animations
+#   transition_images/ the story scenes played between rounds
+#   sounds/            music and sound effects
+ASSET_FOLDERS = ('images', 'transition_images', 'sounds')
+IMAGE_EXTENSIONS = ('.png', '.jpg', '.jpeg', '.webp', '.bmp')
+LEGACY_PREFIXES = (
+    ('fish_idle_', 'water_fish_idle_'),
+    ('net_sway_', 'water_net_sway_'),
+    ('plant_idle_', 'water_plant_idle_'),
+    ('turtle_idle_exact_', 'water_turtle_relaxed_'),
+    ('turtle_idle_exact_', 'turtle_relaxed_'),
+    ('lake_jump_', 'lake_jump_exact_'),
+)
+_asset_index = None
+_frame_cache = {}
+
+
+def asset_index():
+    """Map every file name under assets/ (all folders) to its full path."""
+    global _asset_index
+    if _asset_index is None:
+        exact, lower = {}, {}
+        for root, dirs, files in os.walk(ASSET_DIR):
+            dirs.sort()
+            for name in sorted(files):
+                path = os.path.join(root, name)
+                exact.setdefault(name, path)
+                lower.setdefault(name.lower(), path)
+        _asset_index = (exact, lower)
+    return _asset_index
+
 
 def asset_path(filename):
-    """Prefer the originally supplied assets; accept earlier package names."""
+    """Find a file in any assets/ folder; accepts earlier package names too."""
     alternatives = [filename]
-    for original, legacy in (
-        ('fish_idle_', 'water_fish_idle_'),
-        ('net_sway_', 'water_net_sway_'),
-        ('plant_idle_', 'water_plant_idle_'),
-        ('turtle_idle_exact_', 'water_turtle_relaxed_'),
-        ('turtle_idle_exact_', 'turtle_relaxed_'),
-        ('lake_jump_exact_', 'lake_jump_'),
-    ):
+    for original, legacy in LEGACY_PREFIXES:
         if filename.startswith(original):
             alternatives.append(legacy + filename[len(original):])
     if filename == 'silver_hull.png':
         alternatives.append('a_clean_isolated_png_style_cutout_of_a_small_motor.png')
+    exact, lower = asset_index()
     for name in alternatives:
-        path = os.path.join(ASSET_DIR, name)
-        if os.path.isfile(path):
-            return path
-    return os.path.join(ASSET_DIR, filename)
+        if name in exact:
+            return exact[name]
+    for name in alternatives:
+        if name.lower() in lower:
+            return lower[name.lower()]
+    return os.path.join(ASSET_DIR, 'images', filename)
+
+
+def frame_names(prefix):
+    """All numbered images of one animation, in number order.
+
+    'frog_swim' finds frog_swim_01.png, frog_swim_2.png, frog_swim_10.jpg ...
+    Add or delete numbered files and every animation adjusts automatically."""
+    if prefix not in _frame_cache:
+        prefixes = [prefix] + [legacy + prefix[len(original):] for original, legacy in LEGACY_PREFIXES
+                               if (prefix + '_').startswith(original)]
+        found = {}
+        exact, _ = asset_index()
+        for option in prefixes:
+            pattern = re.compile(re.escape(option) + r'[_ -]?(\d+)(\.[a-z]+)$', re.IGNORECASE)
+            for name in exact:
+                match = pattern.match(name)
+                if match and match.group(2).lower() in IMAGE_EXTENSIONS:
+                    found.setdefault(int(match.group(1)), name)
+            if found:
+                break
+        _frame_cache[prefix] = [found[number] for number in sorted(found)]
+    return _frame_cache[prefix]
+
+
+def frame_count(prefix, default=1):
+    return len(frame_names(prefix)) or default
+
+
+def frame_name(prefix, number):
+    """The number-th image (1 = first) of an animation, wrapping around."""
+    names = frame_names(prefix)
+    if not names:
+        return f'{prefix}_{number:02d}.png'
+    return names[(number - 1) % len(names)]
+
+
+def cycle_frame(prefix, milliseconds_per_frame, offset=0):
+    """Name of the image to show now for a looping animation."""
+    return frame_name(prefix, 1 + (pygame.time.get_ticks() // milliseconds_per_frame + offset))
+
+
+def spread_durations(base, count):
+    """Per-image timings for `count` images that keep the shape and total of `base`."""
+    if count <= 0:
+        return []
+    if count == len(base):
+        return list(base)
+    picked = [base[min(len(base) - 1, i * len(base) // count)] for i in range(count)]
+    scale = sum(base) / max(1e-9, sum(picked))
+    return [t * scale for t in picked]
 
 INK = (27, 48, 68)
 BLUE = (34, 113, 183)
@@ -194,21 +278,25 @@ CAR_AUDIO_FADE = 0.18
 CAR_FADE_OUT = 1.2
 CAR_FADE_IN = 1.0
 CAR_ANIMATIONS = [
-    dict(prefix='convertible_drive', frames=9, frame_duration=0.12, repetitions=5, audio='car', transition='cut'),
-    dict(prefix='frog_gliding_trees', frames=6, frame_duration=0.14, repetitions=4, audio='wind', transition='cut'),
-    dict(prefix='convertible_drive', frames=9, frame_duration=0.12, repetitions=5, audio='car', transition='cut'),
-    dict(prefix='frog_gliding_foliage', frames=6, frame_duration=0.18, repetitions=3, audio='wind', transition='cut'),
-    dict(prefix='convertible_drive', frames=9, frame_duration=0.12, repetitions=5, audio='car', transition='cut'),
-    dict(prefix='frog_leaps_toward_car', frames=9, frame_duration=0.16, repetitions=1, audio='crossfade', transition='cut'),
-    dict(prefix='driver_glances', frames=8, frame_order=(1, 2, 3, 4, 5, 6, 7, 4), frame_duration=0.22, repetitions=2, audio='car', transition='cut'),
-    dict(prefix='frog_talking', frames=6, frame_duration=2.84/18, repetitions=3, audio='car', transition='cut'),
-    dict(prefix='driver_puts_on_sunglasses', frames=6, frame_duration=0.24, repetitions=1, audio='car', transition='cut'),
-    dict(prefix='frogo_and_driver_sunglasses', frames=6, frame_duration=0.16, repetitions=5, audio='car', transition='cut'),
-    dict(prefix='car_no_frog', frames=6, frame_duration=0.22, repetitions=1, audio='car', transition='cut'),
+    dict(prefix='convertible_drive', frame_duration=0.12, repetitions=5, audio='car', transition='cut'),
+    dict(prefix='frog_gliding_trees', frame_duration=0.14, repetitions=4, audio='wind', transition='cut'),
+    dict(prefix='convertible_drive', frame_duration=0.12, repetitions=5, audio='car', transition='cut'),
+    dict(prefix='frog_gliding_foliage', frame_duration=0.18, repetitions=3, audio='wind', transition='cut'),
+    dict(prefix='convertible_drive', frame_duration=0.12, repetitions=5, audio='car', transition='cut'),
+    dict(prefix='frog_leaps_toward_car', frame_duration=0.16, repetitions=1, audio='crossfade', transition='cut'),
+    dict(prefix='driver_glances', frame_duration=0.22, repetitions=2, audio='car', transition='cut'),
+    dict(prefix='frog_talking', frame_duration=2.84/18, repetitions=3, audio='car', transition='cut'),
+    dict(prefix='driver_puts_on_sunglasses', frame_duration=0.24, repetitions=1, audio='car', transition='cut'),
+    dict(prefix='frogo_and_driver_sunglasses', frame_duration=0.16, repetitions=5, audio='car', transition='cut'),
+    dict(prefix='car_no_frog', frame_duration=0.22, repetitions=1, audio='car', transition='cut'),
 ]
 
+def clip_frames(clip):
+    # The number of images is counted from the numbered files in assets/.
+    return frame_count(clip['prefix'])
+
 def clip_duration(clip):
-    return clip['frames'] * clip['frame_duration'] * clip['repetitions'] + clip.get('hold', 0)
+    return clip_frames(clip) * clip['frame_duration'] * clip['repetitions'] + clip.get('hold', 0)
 
 # Each entry is a playable level, a story cutscene, or the special box challenge.
 # Add, delete or reorder entries here without changing the main game loop.
@@ -239,11 +327,17 @@ GAME_SEQUENCE = [
 # Story scenes are timelines. Each beat uses a background and named sprites.
 # Motion, rotation and alpha are controlled by the reusable scene renderer.
 # More elaborate scenes can later be registered as dedicated Python functions.
-SAILBOARD_FRAMES = (
-    [('frogo_sailboard_climb', i, .4 if i < 4 else 1.2, '') for i in range(1,5)]
-    + [('frogo_sailboard_rear_cruise', i, .18, 'The wind suddenly picked up, and Frogo gets a fast ride closer to home.') for _ in range(4) for i in range(1,9)]
-    + [('frogo_sailboard_fall', i, (.35,.35,.5,.5,.2,.2,.15,.15,.2,.2,.6,.6)[i-1], '') for i in range(1,13)]
+# Each part keeps its total length however many numbered images it has.
+SAILBOARD_PARTS = (
+    # (image prefix, seconds per image as designed for the original images, repeats, caption)
+    ('frogo_sailboard_climb', (.4, .4, .4, 1.2), 1, ''),
+    ('frogo_sailboard_rear_cruise', (.18,)*8, 4, 'The wind suddenly picked up, and Frogo gets a fast ride closer to home.'),
+    ('frogo_sailboard_fall', (.35, .35, .5, .5, .2, .2, .15, .15, .2, .2, .6, .6), 1, ''),
 )
+SAILBOARD_FRAMES = [(prefix, i, t, caption)
+                    for prefix, timing, repeats, caption in SAILBOARD_PARTS
+                    for _ in range(repeats)
+                    for i, t in enumerate(spread_durations(timing, frame_count(prefix)), 1)]
 SCENES = {
  'sailboard_ride': dict(title='A Windy Ride', skippable=True, duration=sum(f[2] for f in SAILBOARD_FRAMES)),
  'convertible_ride': dict(title='A Surprise Ride', skippable=True, cinematic=True),
@@ -330,10 +424,14 @@ def generated_question(rng=random):
     answer = 'wider' if abs(a) < other else 'narrower'
     return dict(prompt=f'Is {eq} wider or narrower than y = {_num(other)}(x - {_num(h)})²?', answer=answer,
                 hint='The smaller |a| is, the wider the parabola.')
-BEDROOM_POSES = (("crouch", .85), ("brace", 1.05))
+# Box struggle (looped) and escape: numbered images frogo_struggle_N and frogo_escape_N.
+# Each list keeps its total length however many images there are.
+BEDROOM_POSES = tuple(zip(frame_names('frogo_struggle') or ['frogo_struggle_01.png'],
+                          spread_durations((.85, 1.05), frame_count('frogo_struggle'))))
 BEDROOM_CYCLE = sum(t for _, t in BEDROOM_POSES)
 BEDROOM_ATTEMPTS = 3
-ESCAPE_POSES = (("lift", .8), ("climb", .9), ("free", 1.2))
+ESCAPE_POSES = tuple(zip(frame_names('frogo_escape') or ['frogo_escape_01.png'],
+                         spread_durations((.8, .9, 1.2), frame_count('frogo_escape'))))
 ESCAPE_DURATION = sum(t for _, t in ESCAPE_POSES)
 
 
@@ -469,7 +567,7 @@ class RotatingFunnel:
     def __init__(self, sprite):
         self.size = sprite.get_size()
         self.frames = [sprite]
-        path = os.path.join(ASSET_DIR, 'tornado_rotation.png')
+        path = asset_path('tornado_rotation.png')
         if os.path.isfile(path):
             sheet = pygame.image.load(path).convert_alpha()
             w, h = sheet.get_width() // 8, sheet.get_height() // 6
@@ -483,8 +581,8 @@ class RotatingFunnel:
 
 class TornadoIntro:
     def __init__(self):
-        self.background = pygame.transform.smoothscale(pygame.image.load(os.path.join(ASSET_DIR, 'forest_pond.png')).convert(), (W, H))
-        original = pygame.image.load(os.path.join(ASSET_DIR, 'tornado.png')).convert_alpha()
+        self.background = pygame.transform.smoothscale(pygame.image.load(asset_path('forest_pond.png')).convert(), (W, H))
+        original = pygame.image.load(asset_path('tornado.png')).convert_alpha()
         height = 320
         width = max(1, round(original.get_width() * height / original.get_height()))
         self.funnel = RotatingFunnel(pygame.transform.smoothscale(original, (width, height)))
@@ -579,18 +677,17 @@ class TornadoIntro:
             x0, y0 = INTRO_HOP_POINTS[hop]
             x1, y1 = INTRO_HOP_POINTS[hop+1]
             if t < 0.33:
-                grounded(f'frame_{1+min(2,int(t/0.11))}', x0, y0)
+                grounded(jump_pose('crouch', t/0.33), x0, y0)
             elif t < 0.47:
-                grounded(f'frame_{4+min(1,int((t-0.33)/0.07))}', x0, y0)
+                grounded(jump_pose('push', (t-0.33)/0.14), x0, y0)
             elif t < 1.67:
                 u = (t-0.47)/1.2
                 x = x0 + (x1-x0)*u
                 y = y0 + (y1-y0)*u - 4*135*u*(1-u)
                 angle = math.degrees(math.atan2(540*(1-2*u)-(y1-y0), x1-x0))
-                frog_sprite(surface, x, y-22, angle, 'frame_6', 1.35)
+                frog_sprite(surface, x, y-22, angle, jump_pose('air'), 1.35)
             else:
-                frame = min(10, 7+int((t-1.67)/0.08))
-                grounded(f'frame_{frame}', x1, y1)
+                grounded(jump_pose('land', (t-1.67)/0.32), x1, y1)
             caption('Frogo was enjoying a peaceful day, hopping around his home.')
         elif elapsed < INTRO_HOPS + INTRO_APPROACH:
             t = elapsed - INTRO_HOPS
@@ -611,22 +708,19 @@ class TornadoIntro:
             radius = 18 + 125*u
             x = (1-pull)*start_x + pull*(cx + radius*math.sin(theta))
             y = (1-pull)*(start_y-22) + pull*(cy-22-420*u + 0.22*radius*math.cos(theta))
-            frog_sprite(surface, x, y, -720*t, 'frame_6', 1.35)
+            frog_sprite(surface, x, y, -720*t, jump_pose('air'), 1.35)
             caption('Before he could escape, Frogo was swept into the powerful tornado!')
         else:
             t = elapsed - INTRO_HOPS - INTRO_APPROACH - INTRO_SWIRL
             name = 'park_background.png'
-            if not os.path.isfile(os.path.join(ASSET_DIR, name)):
-                name = 'park_background.png'
             background(surface, name)
             # Accelerating fall, then absorb the impact and recover.
             fall = 1.15
             if t < fall:
                 u = t/fall
-                frog_sprite(surface, 240-135*u, -40+535*u*u, -540*u, 'frame_6', 1.35)
+                frog_sprite(surface, 240-135*u, -40+535*u*u, -540*u, jump_pose('air'), 1.35)
             else:
-                frame = min(10, 7+int((t-fall)/0.08))
-                grounded(f'frame_{frame}', 105, GROUND_Y)
+                grounded(jump_pose('land', (t-fall)/0.32), 105, GROUND_Y)
             caption('When the storm finally passed, Frogo found himself far from home.')
 
 
@@ -706,6 +800,38 @@ def background(surface, filename, theme='park'):
     surface.blit(images.background_cache[key], (0, 0))
 
 
+def jump_frame_number(phase, progress=0.0):
+    """Pick a frog_frame_N image for one part of a jump.
+
+    The numbered frog_frame images are shared out in order: the first 30% are the
+    crouch, the next 20% the push-off, the next one is the flying pose and the
+    rest are the landing (10 images: 1-3 crouch, 4-5 push, 6 air, 7-10 land)."""
+    n = frame_count('frog_frame', 10)
+    crouch_end = max(1, round(.3 * n))
+    push_end = max(crouch_end, round(.5 * n))
+    air = min(n, push_end + 1)
+    first, last = {'crouch': (1, crouch_end), 'push': (min(n, crouch_end + 1), push_end),
+                   'air': (air, air), 'land': (min(n, air + 1), n)}[phase]
+    last = max(first, last)
+    progress = max(0.0, min(0.999, progress))
+    return min(last, first + int(progress * (last - first + 1)))
+
+
+def jump_pose(phase, progress=0.0):
+    return f'frame_{jump_frame_number(phase, progress)}'
+
+
+def swim_pose(step):
+    """Swimming stroke image `step`, looping over however many frog_swim_N exist."""
+    return f'water_{1 + step % frame_count("frog_swim")}'
+
+
+def climb_pose(progress):
+    """Climbing image for progress 0..1 over however many frog_climb_N exist."""
+    n = frame_count('frog_climb')
+    return f'climb_{min(n, 1 + int(max(0.0, progress) * n))}'
+
+
 def frog_base(pose='rest', scale=1):
     """Return a cached transparent sprite, including when no PNG is supplied."""
     scale *= 1.3875 if pose.startswith('water_') or pose == 'swim' else 1.1385 if pose.startswith('climb_') else 1.15
@@ -714,16 +840,18 @@ def frog_base(pose='rest', scale=1):
                 'dizzy':'frog_dizzy.png', 'crouch':'frog_crouch.png',
                 'push_off':'frog_push_off.png', 'reach':'frog_reach.png', 'land':'frog_land.png'}.get(pose, 'frog_rest.png')
     if pose.startswith('climb_'):
-        filename = 'frog_'+pose+'.png'
+        filename = frame_name('frog_climb', int(pose[6:]))
     if pose.startswith('water_'):
-        filename = 'frog_swim_idle.png' if pose == 'water_idle' else 'frog_swim_'+pose[6:]+'.png'
+        filename = 'frog_swim_idle.png' if pose == 'water_idle' else frame_name('frog_swim', int(pose[6:]))
     size = (round(50*scale), round(42*scale))
     key = (pose, size)
     if key not in images.frog_bases:
         pic = None
-        frame = int(pose[6:]) if pose.startswith('frame_') else (10 if pose == 'rest' else 6 if pose == 'jump' else None)
+        frame = (int(pose[6:]) if pose.startswith('frame_')
+                 else jump_frame_number('land', 1.0) if pose == 'rest'
+                 else jump_frame_number('air') if pose == 'jump' else None)
         if frame is not None:
-            path = os.path.join(ASSET_DIR, f'frog_frame_{frame}.png')
+            path = asset_path(frame_name('frog_frame', frame))
             if os.path.isfile(path):
                 source = pygame.image.load(path).convert_alpha()
                 factor = 0.15 * scale
@@ -821,8 +949,7 @@ class Obstacle:
     def frame_image(self):
         prefix = self.spec.get('animation')
         if prefix:
-            i = (pygame.time.get_ticks() // self.spec['frame_ms'] + int(self.x)//70) % self.spec.get('frames',4) + 1
-            return f'{prefix}_{i:02d}.png'
+            return cycle_frame(prefix, self.spec['frame_ms'], int(self.x)//70)
         return self.spec['image']
 
     def draw(self, surface):
@@ -991,7 +1118,7 @@ def capture_ease(t):
 
 
 def capture_sprite(name, height):
-    image = pygame.image.load(os.path.join(ASSET_DIR, name)).convert_alpha()
+    image = pygame.image.load(asset_path(name)).convert_alpha()
     image = image.subsurface(image.get_bounding_rect(min_alpha=100))
     width = round(height * image.get_width() / image.get_height())
     return pygame.transform.smoothscale(image, (width, height))
@@ -1002,7 +1129,7 @@ class CaptureScene:
 
     def __init__(self, size):
         self.background = pygame.transform.smoothscale(
-            pygame.image.load(os.path.join(ASSET_DIR, "park_pond.png")).convert(), size
+            pygame.image.load(asset_path("park_pond.png")).convert(), size
         )
         self.boy = capture_sprite("boy.png", 332)
         self.frog = capture_sprite("frogo.png", 34)
@@ -1122,20 +1249,17 @@ def audio_sound(key):
         return None
     # The long lake ambience filename is truncated in Explorer; match its prefix.
     if key == 'lake':
-        try:
-            names = sorted(os.listdir(ASSET_DIR))
-        except OSError:
-            names = []
-        for name in names:
+        exact, _ = asset_index()
+        for name in sorted(exact):
             if name.lower().startswith('natural_ambience_with_flowing_water_and_birds_in_the_backgroun') and name.lower().endswith('.ogg'):
                 try:
-                    return pygame.mixer.Sound(os.path.join(ASSET_DIR, name))
+                    return pygame.mixer.Sound(exact[name])
                 except (OSError, pygame.error, ValueError):
                     pass
     for stem in AUDIO_FILES.get(key, (key,)):
         for suffix in ('', '(1)'):
             for ext in ('.ogg', '.wav', '.mp3', '.m4a'):
-                path = os.path.join(ASSET_DIR, stem + suffix + ext)
+                path = asset_path(stem + suffix + ext)
                 if os.path.isfile(path):
                     try:
                         return pygame.mixer.Sound(path)
@@ -1337,13 +1461,12 @@ class ConvertibleScene:
 
     def draw(self, surface, elapsed):
         clip, local = self.locate(elapsed)
-        index = min(int(local / clip['frame_duration']), clip['frames'] * clip['repetitions'] - 1) % clip['frames'] + 1
-        if 'frame_order' in clip:
-            index = clip['frame_order'][index - 1]
-        filename = f"{clip['prefix']}_{index:02d}.jpg"
+        count = clip_frames(clip)
+        index = min(int(local / clip['frame_duration']), count * clip['repetitions'] - 1) % count + 1
+        filename = frame_name(clip['prefix'], index)
         if filename not in self.frames:
             try:
-                source = pygame.image.load(os.path.join(ASSET_DIR, filename)).convert()
+                source = pygame.image.load(asset_path(filename)).convert()
                 # Cover the logical canvas without stretching or letterboxing.
                 # Center-crop the excess before scaling to avoid large surfaces.
                 sw, sh = source.get_size()
@@ -1379,9 +1502,9 @@ class LakeArrival:
     def __init__(self):
         self.jump_elapsed = None
         self.frames = {}
-        for prefix, count in [('lake_idle_exact', 4), ('lake_jump_exact', 6)]:
-            for i in range(1, count+1):
-                name = f'{prefix}_{i:02d}.jpg'
+        self.jump_times = spread_durations(LAKE_JUMP_FRAME_TIMES, frame_count('lake_jump'))
+        for prefix in ('lake_idle_exact', 'lake_jump'):
+            for name in frame_names(prefix):
                 try:
                     source = pygame.image.load(asset_path(name)).convert()
                     sw, sh = source.get_size()
@@ -1399,21 +1522,20 @@ class LakeArrival:
         if self.jump_elapsed is None:
             return False
         self.jump_elapsed += dt
-        return self.jump_elapsed >= sum(LAKE_JUMP_FRAME_TIMES)
+        return self.jump_elapsed >= sum(self.jump_times)
 
     def draw(self, surface, elapsed):
         if self.jump_elapsed is None:
-            index = int(elapsed / LAKE_IDLE_FRAME_TIME) % 4 + 1
-            name = f'lake_idle_exact_{index:02d}.jpg'
+            name = frame_name('lake_idle_exact', int(elapsed / LAKE_IDLE_FRAME_TIME) + 1)
         else:
             remaining = self.jump_elapsed
-            index = 6
-            for i, duration in enumerate(LAKE_JUMP_FRAME_TIMES, 1):
+            index = len(self.jump_times)
+            for i, duration in enumerate(self.jump_times, 1):
                 if remaining < duration:
                     index = i
                     break
                 remaining -= duration
-            name = f'lake_jump_exact_{index:02d}.jpg'
+            name = frame_name('lake_jump', index)
         surface.fill((0,0,0))
         frame = self.frames.get(name)
         if frame is not None:
@@ -1558,14 +1680,14 @@ class BoxChallenge:
 
     def draw(self, surface):
         stage = self.stage
-        pose = 'crouch'
+        pose = BEDROOM_POSES[0][0]
         if stage in ('intro', 'attempt'):
             pose = bedroom_pose(self.elapsed, BEDROOM_POSES, loop=True)
         elif stage == 'success':
             pose = bedroom_pose(self.elapsed, ESCAPE_POSES)
         elif stage == 'escaped':
-            pose = 'free'
-        filename = f'frogo_{pose}.png'
+            pose = ESCAPE_POSES[-1][0]
+        filename = pose
         art = images.load(filename, (W, H))
         if art is not None:
             surface.blit(art, (0, 0))
@@ -1637,6 +1759,30 @@ class BoxChallenge:
                 self.answer = self.answer[:-1]
             elif event.unicode.isprintable() and len(self.answer) < 45:
                 self.answer += event.unicode
+
+
+STAGE_TITLES = {
+    'tornado_intro': 'Tornado intro (story)', 'instructions': 'How to play',
+    'child_capture': 'Boy catches Frogo (story)', 'box': 'Box quiz: escape the box',
+    'convertible_ride': 'Car ride (story)', 'lake_arrival': 'Jump into the lake (story)',
+    'pike_encounter': 'Pike quiz', 'sailboard': 'Swim to the sailboard',
+    'sailboard_ride': 'Sailboard ride and fall (story)', 'ending': 'Ending',
+}
+
+
+def stage_label(index):
+    """Readable name for a GAME_SEQUENCE entry, used by the developer stage list."""
+    entry = GAME_SEQUENCE[index]
+    key = entry.get('id', entry['type'])
+    if entry['type'] == 'level' and key != 'sailboard':
+        number = sum(e['type'] == 'level' and e.get('id') != 'sailboard' for e in GAME_SEQUENCE[:index+1])
+        return f'Round {number} ({key})'
+    return STAGE_TITLES.get(key, key.replace('_', ' ').capitalize())
+
+
+def stage_rects():
+    rows = (len(GAME_SEQUENCE) + 1) // 2
+    return [pygame.Rect(170 + (i // rows) * 385, 112 + (i % rows) * 44, 370, 38) for i in range(len(GAME_SEQUENCE))]
 
 
 EARLY_PREVIEW_KEYS = {pygame.K_F6: 'outdoor_escape', pygame.K_F10: 'convertible_ride'}
@@ -1712,23 +1858,25 @@ class PikeEncounter:
             self.audio.effect('kick')
 
     def draw(self, surface):
-        background(surface, f'underwater_no_rocks_{(pygame.time.get_ticks()//400)%4+1:02d}.jpg', 'water')
+        background(surface, cycle_frame('underwater_no_rocks', 400), 'water')
         t = min(1., self.t/3.2) if self.phase == 'chase' else 1.
         fx, fy = 320+360*t, 440-155*t
         if self.phase == 'kick':
             n = min(1., self.t/1.7)
             px, py = 385-850*n, 375+330*n
-            frame = 4 if self.t < .25 else 2
+            frames = frame_count('pike_chase')
+            frame = frames if self.t < .25 else max(1, frames//2)
         else:
             px, py = -160+545*t, 650-275*t
-            frame = min(4, 1+int(t*4))
+            frames = frame_count('pike_chase')
+            frame = min(frames, 1+int(t*frames))
         size = (360, 180)
-        pic = images.load(f'pike_chase_{frame:02d}.png', size)
+        pic = images.load(frame_name('pike_chase', frame), size)
         if pic is not None:
             surface.blit(pic, pic.get_rect(center=(round(px+90),round(py-40))))
-        pose = 'water_idle' if self.phase == 'quiz' else f'water_{1+int(self.t*12)%8:02d}'
+        pose = 'water_idle' if self.phase == 'quiz' else swim_pose(int(self.t*12))
         if self.phase == 'kick' and self.t < .35:
-            pose = 'water_04'
+            pose = swim_pose(3)
         frog_sprite(surface,fx,fy,pose=pose,scale=1.25)
         if self.phase == 'quiz':
             rounded(surface,pygame.Rect(215,20,670,100),(245,249,250),12)
@@ -1786,27 +1934,69 @@ def draw_star(surface, cx, cy, size, filled):
 
 
 FLY_IMAGE = 'fly.png'                 # optional artwork; drawn in code if missing
-BUBBLE_IMAGE = 'golden_bubble.png'    # optional underwater version
+WATER_BUG_IMAGE = 'water_bug'          # optional underwater art: water_bug.png or water_bug_1.png, _2 ...
 FLY_IMAGE_SIZE = (36, 36)
 
 
+def bonus_art(name):
+    """Optional artwork for the bonus: one still image or numbered frames."""
+    if frame_names(name[:-4] if name.endswith('.png') else name):
+        return cycle_frame(name[:-4] if name.endswith('.png') else name, 90)
+    still = name if name.endswith('.png') else name + '.png'
+    return still if os.path.isfile(asset_path(still)) else None
+
+
+def draw_water_bug(surface, x, y, t):
+    """A little diving beetle paddling in place, trailing tiny bubbles."""
+    stroke = math.sin(t * 9)
+    leg = (35, 22, 14)
+    # Oar-like back legs sweep back and forth; middle and front legs wiggle.
+    for side in (-1, 1):
+        for root_dx, length, phase, width in ((-7, 17, 0.0, 3), (0, 10, 1.6, 2), (7, 9, 3.1, 2)):
+            swing = math.sin(t * 9 + phase)
+            angle = math.radians(180 + 35 * side + 25 * swing) if root_dx < 0 else math.radians(90 * side + 20 * swing)
+            ex = x + root_dx + length * math.cos(angle)
+            ey = y + side * 4 + length * math.sin(angle) * (1 if root_dx < 0 else 0.6)
+            pygame.draw.line(surface, leg, (round(x + root_dx), round(y + side * 4)), (round(ex), round(ey)), width)
+    body = pygame.Rect(0, 0, 30, 19)
+    body.center = (round(x), round(y))
+    pygame.draw.ellipse(surface, (236, 214, 170), body)                                     # pale rim
+    pygame.draw.ellipse(surface, (156, 70, 38), body.inflate(-5, -5))                         # shell
+    pygame.draw.ellipse(surface, (30, 16, 10), body, 2)
+    pygame.draw.line(surface, (60, 28, 14), (body.left + 6, body.centery), (body.right - 6, body.centery), 2)
+    pygame.draw.ellipse(surface, (240, 170, 130), (body.left + 7, body.top + 4, 8, 4))       # shine
+    head = (round(x + 15), round(y))
+    pygame.draw.circle(surface, (30, 16, 10), head, 7)
+    pygame.draw.circle(surface, (120, 56, 30), head, 5)
+    for dy in (-3, 3):
+        pygame.draw.circle(surface, (255, 255, 255), (head[0] + 3, head[1] + dy), 2)
+        pygame.draw.circle(surface, (10, 10, 10), (head[0] + 4, head[1] + dy), 1)
+    for i in range(3):
+        rise = (t * 0.9 + i / 3) % 1
+        bx = x - 10 + 4 * math.sin(t * 3 + i * 2)
+        by = y - 10 - 30 * rise
+        pygame.draw.circle(surface, (225, 245, 255), (round(bx), round(by)), max(1, round(3 - 2 * rise)), 1)
+
+
 def draw_fly(surface, x, y, t, underwater=False):
-    """A small cartoon fly (or a golden bubble underwater) with flapping wings.
-    Uses assets/fly.png or assets/golden_bubble.png instead when present."""
+    """The bonus to catch: a buzzing fly in the air, a water bug underwater.
+
+    Optional artwork: assets/images/fly.png (or fly_1.png, fly_2.png ... to animate)
+    and water_bug.png (or water_bug_1.png ...)."""
     bob = math.sin(t * 5) * 3
     y = y + bob
     glow = pygame.Surface((64, 64), pygame.SRCALPHA)
     pulse = 40 + 25 * (1 + math.sin(t * 4))
-    pygame.draw.circle(glow, (255, 240, 120, int(pulse)), (32, 32), 26)
+    colour = (200, 250, 255) if underwater else (255, 240, 120)
+    pygame.draw.circle(glow, colour + (int(pulse),), (32, 32), 26)
     surface.blit(glow, (x - 32, y - 32))
-    art = images.load(BUBBLE_IMAGE if underwater else FLY_IMAGE, FLY_IMAGE_SIZE)
+    name = bonus_art(WATER_BUG_IMAGE if underwater else FLY_IMAGE)
+    art = images.load(name, FLY_IMAGE_SIZE) if name else None
     if art is not None:
         surface.blit(art, art.get_rect(center=(round(x), round(y))))
         return
     if underwater:
-        pygame.draw.circle(surface, (255, 214, 80), (round(x), round(y)), 11)
-        pygame.draw.circle(surface, (255, 250, 210), (round(x - 4), round(y - 4)), 4)
-        pygame.draw.circle(surface, (150, 105, 20), (round(x), round(y)), 11, 2)
+        draw_water_bug(surface, x, y, t)
         return
     flap = abs(math.sin(t * 30))
     wing = pygame.Surface((40, 30), pygame.SRCALPHA)
@@ -1992,8 +2182,9 @@ class Game:
         if segment_distance(target, self.fly_prev or here, here) <= FLY_RADIUS:
             self.fly_caught = True
             self.audio.effect('fly', .7)
-            self.burst(*target, (255, 225, 90), 18, 170, 120, .7, 4)
-            self.float_text(target[0], target[1]-30, 'Got the fly!')
+            underwater = bool(self.level.get('underwater') or self.level.get('lily'))
+            self.burst(*target, (200, 245, 255) if underwater else (255, 225, 90), 18, 170, 120, .7, 4)
+            self.float_text(target[0], target[1]-30, 'Got the water bug!' if underwater else 'Got the fly!')
         self.fly_prev = here
 
     def record_round(self):
@@ -2034,7 +2225,7 @@ class Game:
             draw_star(surface, W//2 - 70 + 70*i, panel.top + 80, 26, i < result['stars'])
         txt(surface, 'Each round can earn 3 stars:', W//2, panel.top + 128, FONT, INK, True)
         lines = ('Completing the round earns a star.',
-                 'Catching the fly earns an extra star (aim your vertex at it).',
+                 'Catching the fly (or water bug) earns an extra star - aim your vertex at it.',
                  'Finishing with no bumps earns an extra star.')
         for i, line in enumerate(lines):
             draw_star(surface, panel.left + 40, panel.top + 166 + i*28, 9, True)
@@ -2373,16 +2564,16 @@ class Game:
     def frog_visual(self):
         """One pose and angle for both drawing and collision detection."""
         if self.level.get('lily') and self.lily_climb > 0:
-            return f'climb_{min(5,2+int((1-self.lily_climb/.8)*4)):02d}', 0
+            return climb_pose(1-self.lily_climb/.8), 0
         if self.level.get('shore') and self.lily_diving and self.jumping and self.frog_x-self.jump_start < 65:
-            return f'climb_{max(2,5-int(max(0,self.frog_x-self.jump_start)/65*4)):02d}', 0
+            return climb_pose(1-max(0,self.frog_x-self.jump_start)/65), 0
         if self.level.get('underwater'):
             if self.mode == 'level_complete':
-                return f'water_{1+pygame.time.get_ticks()//110%8:02d}', 0
+                return swim_pose(pygame.time.get_ticks()//110), 0
             if self.trap:
                 return 'water_idle', 0
             if self.recovering:
-                return f'water_{1+pygame.time.get_ticks()//110%8:02d}', 0
+                return swim_pose(pygame.time.get_ticks()//110), 0
             if not self.jumping:
                 return 'water_idle', 0
 
@@ -2393,24 +2584,24 @@ class Game:
             return 'tumble', direction*720*self.recovery_elapsed/self.recovery_duration
         if not self.jumping:
             if self.landing_animation > 0:
-                return f'frame_{7 + min(3, int((0.32-self.landing_animation)/0.08))}', 0
+                return jump_pose('land', (0.32-self.landing_animation)/0.32), 0
             return 'rest', 0
         if self.crouch_remaining > 0:
             elapsed = 0.47-self.crouch_remaining
-            frame = 1 + min(2, int(elapsed/0.11)) if elapsed < 0.33 else 4 + min(1, int((elapsed-0.33)/0.07))
-            return f'frame_{frame}', 0
+            return (jump_pose('crouch', elapsed/0.33) if elapsed < 0.33
+                    else jump_pose('push', (elapsed-0.33)/0.14)), 0
         a, h, _ = self.parabola
         vx = self.jump_vx
         vy = 2*a*(self.world_x(self.frog_x)-self.jump_x_offset-h)*vx
         angle = math.degrees(math.atan2(vy, vx))
         if self.level.get('underwater'):
-            return f'water_{1+pygame.time.get_ticks()//110%8:02d}', angle
-        return 'frame_6', angle
+            return swim_pose(pygame.time.get_ticks()//110), angle
+        return jump_pose('air'), angle
 
     def frog_collision(self):
         pose, angle = self.frog_visual()
         sprite, mask = frog_render(pose, angle)
-        if pose == 'rest' or pose.startswith('climb_') or (pose.startswith('frame_') and pose != 'frame_6'):
+        if pose == 'rest' or pose.startswith('climb_') or (pose.startswith('frame_') and pose != jump_pose('air')):
             rect = sprite.get_rect(midbottom=(round(self.frog_x), round(self.frog_y)))
         else:
             rect = sprite.get_rect(center=(round(self.frog_x), round(self.frog_y-15)))
@@ -3340,7 +3531,7 @@ class Game:
             surface.fill((255, 255, 255))
         else:
             prefix = self.level.get('bg_prefix')
-            filename = f'{prefix}_{(pygame.time.get_ticks()//400)%4+1:02d}.jpg' if prefix else self.level['background']
+            filename = cycle_frame(prefix, 400) if prefix else self.level['background']
             background(surface, filename, theme)
         if self.level.get('sail_goal'):
             # Only the pale underside is visible from underwater; the editor overlays it.
@@ -3491,7 +3682,7 @@ class Game:
                 if elapsed < duration:
                     break
                 elapsed -= duration
-            background(surface, f'{prefix}_{frame:02d}.jpg', 'water')
+            background(surface, frame_name(prefix, frame), 'water')
             if caption:
                 scene_text(surface, caption, W//2, 42, FONT)
             button(surface, SKIP_SCENE_BUTTON, 'Skip scene')
@@ -3651,8 +3842,56 @@ class Game:
             self.draw_star_toast(surface)
         if self.menu:
             self.draw_menu(surface)
+        if getattr(self, 'stage_menu', False):
+            self.draw_stage_menu(surface)
+
+    def draw_stage_menu(self, surface):
+        veil = pygame.Surface((W, H), pygame.SRCALPHA)
+        veil.fill((12, 24, 32, 215))
+        surface.blit(veil, (0, 0))
+        rounded(surface, pygame.Rect(150, 40, 800, 590), (248, 250, 252), 18)
+        txt(surface, 'Go to any round or scene', W//2, 75, MED, INK, True)
+        current = getattr(self, 'sequence_index', -1)
+        for i, rect in enumerate(stage_rects()):
+            colour = (32, 111, 81) if i == current else (46, 75, 99)
+            rounded(surface, rect, colour, 8)
+            txt(surface, f'{i+1}. {stage_label(i)}', rect.x + 14, rect.y + 9, SMALL, (255, 255, 255))
+        txt(surface, 'Click a stage.  ] next stage   [ previous stage   \\ or Esc closes this list', W//2, 605, SMALL, INK, True)
+
+    def jump_to_stage(self, index):
+        self.stage_menu = False
+        self.menu = False
+        index = max(0, min(len(GAME_SEQUENCE) - 1, index))
+        self.level_fade = 0.0
+        self.enter_sequence(index, preview=True)
+        if self.mode == 'level':
+            self.notify(f'Jumped to {stage_label(index)}', 2)
+
+    def stage_key(self, event):
+        """Developer shortcuts to reach any stage. Returns True when the key was used."""
+        if not DEV_MODE:
+            return False
+        if event.key == pygame.K_BACKSLASH:
+            self.stage_menu = not getattr(self, 'stage_menu', False)
+            return True
+        if getattr(self, 'stage_menu', False) and event.key == pygame.K_ESCAPE:
+            self.stage_menu = False
+            return True
+        if event.key in (pygame.K_RIGHTBRACKET, pygame.K_LEFTBRACKET):
+            step = 1 if event.key == pygame.K_RIGHTBRACKET else -1
+            current = getattr(self, 'sequence_index', 0)
+            if self.mode == 'round_summary':
+                current = self.summary_next - 1
+            self.jump_to_stage(current + step)
+            return True
+        return getattr(self, 'stage_menu', False)
 
     def click(self, pos):
+        if getattr(self, 'stage_menu', False):
+            for i, rect in enumerate(stage_rects()):
+                if rect.collidepoint(pos):
+                    self.jump_to_stage(i)
+            return
         if self.mode == 'round_summary' and not self.menu:
             self.finish_summary()
             return
@@ -3726,6 +3965,8 @@ class Game:
             self.show_results = not getattr(self, 'show_results', False)
 
     def key(self, event):
+        if self.stage_key(event):
+            return
         if DEV_MODE and (event.key == pygame.K_5 and event.mod & pygame.KMOD_SHIFT):
             self.preview('sailboard_ride')
             return

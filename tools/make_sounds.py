@@ -1,8 +1,8 @@
 """Synthesize the small UI sounds added for flies and stars (no samples needed).
-Writes WAV files, then converts them to .ogg with ffmpeg into src/assets/."""
+Writes WAV files, then converts them to .ogg with ffmpeg into src/assets/sounds/."""
 import numpy as np, wave, subprocess, os, sys
 RATE = 44100
-OUT = os.path.join(os.path.dirname(__file__), '..', 'src', 'assets')
+OUT = os.path.join(os.path.dirname(__file__), '..', 'src', 'assets', 'sounds')
 
 def bell(freq, dur, decay=6.0, vol=0.5):
     t = np.linspace(0, dur, int(RATE*dur), False)
