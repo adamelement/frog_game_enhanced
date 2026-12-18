@@ -3886,10 +3886,18 @@ class Game:
             scene_text(surface, label, max(150, min(W - 150, r.centerx)), max(12, r.top - 10), SMALL)
         gate = self.level.get('tire_gate')
         if gate:
-            pygame.draw.line(surface, green, (gate['x'], gate['top'] + 30), (gate['x'], gate['bottom']), 4)
-            pygame.draw.line(surface, red, (gate['x'], 0), (gate['x'], gate['top'] + 30), 2)
-            scene_text(surface, f"tire_gate: pass x={gate['x']} between y={gate['top'] + 30} and y={gate['bottom']}",
-                       gate['x'], gate['bottom'] + 14, SMALL)
+            # The tire is not a shape: Frogo's feet must cross the line x = gate['x']
+            # inside the opening (green). Crossing above or below it (red) is a hit.
+            x, top, bottom = gate['x'], gate['top'] + 30, gate['bottom']
+            floor = self.level.get('ground_y', GROUND_Y)
+            pygame.draw.line(surface, red, (x, 0), (x, top), 4)
+            pygame.draw.line(surface, red, (x, bottom), (x, floor), 4)
+            pygame.draw.line(surface, green, (x, top), (x, bottom), 6)
+            for y in (top, bottom):
+                pygame.draw.line(surface, green, (x - 14, y), (x + 14, y), 4)
+            scene_text(surface, f"tire_gate: feet must cross x={x} between y={top} and y={bottom}",
+                       x, bottom + 16, SMALL)
+            scene_text(surface, 'green = through the hole, red = hits the tire', x, bottom + 38, SMALL)
         for key in ('goal', 'window_goal'):
             goal = self.level.get(key)
             if not goal:
