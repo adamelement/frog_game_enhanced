@@ -84,6 +84,12 @@ def asset_path(filename):
     for name in alternatives:
         if name.lower() in lower:
             return lower[name.lower()]
+    # A picture saved with another ending (park_pond.jpg instead of park_pond.png) still counts.
+    stem, ext = os.path.splitext(filename)
+    if ext.lower() in IMAGE_EXTENSIONS:
+        for other in IMAGE_EXTENSIONS:
+            if (stem + other).lower() in lower:
+                return lower[(stem + other).lower()]
     return os.path.join(ASSET_DIR, 'images', filename)
 
 
