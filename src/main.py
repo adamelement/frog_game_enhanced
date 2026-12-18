@@ -27,7 +27,7 @@ import pygame
 # =========================== EDITABLE CONFIGURATION ==========================
 W, H = 1100, 660
 DEV_MODE = False  # True enables teacher/developer shortcuts: ] next stage, [ previous stage,
-                  # \ stage list (click any round or scene), plus F5-F11 and Shift+3..6
+                  # \ stage list (click any round or scene), C collision view, plus F6-F11 and Shift+3..6
 FPS = 60
 SIMULATED_GRAVITY = 25.0  # World units/s^2, downward for jumps and upward for controlled dives.
 GROUND_Y = 515
@@ -208,7 +208,7 @@ LEVELS = {
                  polygon=[(795,439),(805,391),(850,365),(900,325),(950,298),(963,293),(1100,293),(1100,600),(795,540)]),
             dict(name='lower_branch', image=None, embedded=True, x=410, bottom=252, w=600, h=252,
                  collision='polygon', polygon=[(410,158),(455,126),(510,108),(570,101),(630,91),(690,89),(740,96),(790,113),(840,137),(890,158),(940,182),(975,204),(970,211),(930,190),(880,171),(830,151),(780,128),(735,112),(690,108),(635,113),(580,130),(525,145),(470,174),(430,220),(410,245)])],
-        intro='Clear the bicycle and hydrant, stay below the branch, then jump off the car roof.'),
+        intro='Clear the bicycle and hydrant, stay below the branch, then jump off the car roof with a vertex higher than 5.'),
     'city_1': dict(title='City: Escape Route', theme='city', mode='negative',
         background='city_street.png', obstacles=[
             dict(name='crate', image='crate.png', x=490, bottom=GROUND_Y, w=110, h=88, collision='rect', landable=False)],
@@ -992,6 +992,9 @@ class Obstacle:
             return True
         return obstacle_mask.overlap(frog_mask, (frog_rect.left-r.left, frog_rect.top-r.top)) is not None
 
+
+# Round 5: a jump from the car roof must have its vertex above this height (k > 5).
+ROOF_MIN_VERTEX_K = 5
 
 # Maximum distance from the feet or visible body center to the launch branch.
 LAUNCH_TOLERANCE_UNITS = 0.70
@@ -2162,6 +2165,9 @@ class Game:
         x = self.world_x(self.frog_x)
         if spec.get('vehicle'):
             self.notify(f'The {name} bumped Frogo! Time your jump for a gap in traffic.', 6)
+        elif spec['name'] == 'lower_branch' and getattr(self, 'outdoor_roof_launch', False):
+            self.notify(f'Frogo hit the branch near x = {x:.1f}. Keep k just above {ROOF_MIN_VERTEX_K:g} '
+                        'and move the vertex further right (larger h) for a wider jump.', 8)
         elif spec['name'] == 'lower_branch':
             self.notify(f'Frogo hit the branch near x = {x:.1f}. Lower the vertex: try a smaller k.', 6)
         else:
@@ -2488,6 +2494,8 @@ class Game:
             return reject('The vertex is too far above or below the screen.')
         if (self.level.get('outdoor') and self.landed_on is not None
                 and self.landed_on.spec.get('name') == 'blue_car'):
+            if k <= ROOF_MIN_VERTEX_K:
+                return reject(f'From the car roof, jump high: the vertex must be higher than {ROOF_MIN_VERTEX_K:g} (k > {ROOF_MIN_VERTEX_K:g}).')
             if self.pixel_x(end) < W+20:
                 return reject('Jump far enough to leave the right edge of the screen.')
         self.launch_plan = (sx, end, 0.0)
@@ -2739,7 +2747,7 @@ class Game:
             return
         if self.level.get('outdoor'):
             if on_obstacle is not None:
-                self.notify('To land safely, jump far and high! Adjust your vertex: try h = 16, k = 6.', 9)
+                self.notify(f'On the roof! Now jump far and high: the vertex must be higher than {ROOF_MIN_VERTEX_K:g}. Try h = 16, k = 6.', 9)
             else:
                 self.notify('Keep going toward the car roof.')
             return
@@ -3554,13 +3562,6 @@ class Game:
             if images.load(decoration.frame_image(), (decoration.w, decoration.h)) is not None:
                 decoration.draw(surface)
         self.draw_curve(surface)
-        if (self.level.get('goal') or self.level.get('window_goal') or self.level.get('outdoor') or self.level.get('airborne_exit') or self.level.get('shore') or self.level.get('sail_goal')) and getattr(self, 'show_outdoor_collisions', False):
-            for ob in self.obstacles:
-                for polygon in ob.spec.get('polygons', [ob.spec['polygon']] if ob.spec.get('polygon') else []):
-                    pygame.draw.lines(surface, (255,70,50), True, polygon, 2)
-                if ob.spec.get('landing'):
-                    l,r,y = ob.spec['landing']
-                    pygame.draw.line(surface, (40,255,90), (l,y), (r,y), 3)
         for ob in self.obstacles:
             ob.draw(surface)
         if self.level_id in BONUS_FLIES and not self.fly_caught and self.mode == 'level':
@@ -3846,10 +3847,67 @@ class Game:
             surface.blit(shade,(0,0))
         if self.mode not in ('ending', 'scene', 'pike', 'box'):
             self.draw_star_toast(surface)
+        self.draw_collisions(surface)
         if self.menu:
             self.draw_menu(surface)
         if getattr(self, 'stage_menu', False):
             self.draw_stage_menu(surface)
+
+    def draw_collisions(self, surface):
+        """Collision view (key C): the shapes the game uses for bumps and landings."""
+        if not getattr(self, 'show_collisions', False) or self.level is None or self.mode not in ('level', 'level_complete', 'round_summary'):
+            return
+        red, orange, green, cyan = (255, 60, 50), (255, 160, 40), (40, 255, 90), (60, 230, 255)
+        for ob in self.obstacles:
+            r = ob.rect
+            polygons = ob.spec.get('polygons') or ([ob.spec['polygon']] if ob.spec.get('polygon') else [])
+            kind = ob.spec.get('collision', 'mask')
+            if kind == 'polygon' and polygons:
+                for polygon in polygons:
+                    pygame.draw.lines(surface, red, True, polygon, 2)
+                    for point in polygon:
+                        pygame.draw.circle(surface, red, point, 3)
+            elif kind == 'rect':
+                pygame.draw.rect(surface, orange, r, 2)
+            else:
+                mask = images.mask(ob.frame_image(), (ob.w, ob.h))
+                outline = mask.outline(2) if mask is not None else []
+                if len(outline) > 2:
+                    pygame.draw.lines(surface, red, True, [(r.x + x, r.y + y) for x, y in outline], 2)
+                else:
+                    pygame.draw.rect(surface, orange, r, 2)
+            pygame.draw.rect(surface, (255, 255, 255), r, 1)
+            if ob.spec.get('landing_profile'):
+                pygame.draw.lines(surface, green, False, ob.spec['landing_profile'], 3)
+            elif ob.spec.get('landing'):
+                left, right, y = ob.spec['landing']
+                pygame.draw.line(surface, green, (left, y), (right, y), 3)
+            label = f"{ob.spec.get('name', '?')}: x={ob.x:g} bottom={ob.y + ob.h:g} w={ob.w:g} h={ob.h:g} ({kind})"
+            scene_text(surface, label, max(150, min(W - 150, r.centerx)), max(12, r.top - 10), SMALL)
+        gate = self.level.get('tire_gate')
+        if gate:
+            pygame.draw.line(surface, green, (gate['x'], gate['top'] + 30), (gate['x'], gate['bottom']), 4)
+            pygame.draw.line(surface, red, (gate['x'], 0), (gate['x'], gate['top'] + 30), 2)
+            scene_text(surface, f"tire_gate: pass x={gate['x']} between y={gate['top'] + 30} and y={gate['bottom']}",
+                       gate['x'], gate['bottom'] + 14, SMALL)
+        for key in ('goal', 'window_goal'):
+            goal = self.level.get(key)
+            if not goal:
+                continue
+            pygame.draw.rect(surface, green, pygame.Rect(goal[0], goal[1], goal[2] - goal[0], goal[3] - goal[1]), 2)
+            scene_text(surface, f'{key}: {goal}', (goal[0] + goal[2]) // 2, goal[1] - 10, SMALL)
+        rect, mask = self.frog_collision()
+        outline = mask.outline(2)
+        if len(outline) > 2:
+            pygame.draw.lines(surface, cyan, True, [(rect.x + x, rect.y + y) for x, y in outline], 2)
+        pygame.draw.circle(surface, (255, 235, 0), (round(self.frog_x), round(self.frog_y)), 4)
+        ground = self.level.get('ground_y')
+        if ground:
+            pygame.draw.line(surface, (255, 235, 0), (0, ground), (W, ground), 1)
+        mouse = getattr(self, 'mouse_pos', None)
+        where = f'   Mouse: x={mouse[0]:.0f}, y={mouse[1]:.0f} pixels' if mouse else ''
+        scene_text(surface, f'COLLISION VIEW ({self.level_id}) - C to hide.  Red = bump shape, green = landing, blue = Frogo.{where}',
+                   W//2, H - 14, SMALL)
 
     def draw_stage_menu(self, surface):
         veil = pygame.Surface((W, H), pygame.SRCALPHA)
@@ -3882,6 +3940,10 @@ class Game:
             return True
         if getattr(self, 'stage_menu', False) and event.key == pygame.K_ESCAPE:
             self.stage_menu = False
+            return True
+        typing = (self.mode == 'level' and getattr(self, 'trap', None)) or self.mode in ('box', 'pike')
+        if event.key in (pygame.K_c, pygame.K_F5) and not typing:
+            self.show_collisions = not getattr(self, 'show_collisions', False)
             return True
         if event.key in (pygame.K_RIGHTBRACKET, pygame.K_LEFTBRACKET):
             step = 1 if event.key == pygame.K_RIGHTBRACKET else -1
@@ -3999,9 +4061,6 @@ class Game:
             elif event.unicode.isprintable() and len(self.trap_answer)<45:
                 self.trap_answer += event.unicode
             return
-        if DEV_MODE and (event.key == pygame.K_F5):
-            self.show_outdoor_collisions = not getattr(self, 'show_outdoor_collisions', False)
-            return
         if DEV_MODE and (event.key in EARLY_PREVIEW_KEYS):
             self.preview(EARLY_PREVIEW_KEYS[event.key])
             return
@@ -4081,6 +4140,11 @@ async def main():
             elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 if game.held_adjustment and game.held_adjustment[2] == 'mouse':
                     game.held_adjustment = None
+            elif event.type == pygame.MOUSEMOTION:
+                sx, sy = screen.get_size()
+                scale = min(sx/W, sy/H)
+                left, top = (sx-W*scale)/2, (sy-H*scale)/2
+                game.mouse_pos = ((event.pos[0]-left)/scale, (event.pos[1]-top)/scale)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 sx, sy = screen.get_size()
                 scale = min(sx/W, sy/H)

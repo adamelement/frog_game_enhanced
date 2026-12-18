@@ -33,4 +33,5 @@ Optional bonus artwork: `fly.png` and `water_bug.png` (or numbered `fly_1.png`, 
 Set `DEV_MODE = True` in `main.py` (keep it `False` for the student build). Then:
 - `]` – next stage (round or story scene), `[` – previous stage
 - `\` – list of all 21 stages; click one to go straight there (Esc closes)
-- older keys still work: Shift+3 Round 8, Shift+4 pike quiz, Shift+5 sailboard ride, Shift+6 Round 9, F5 collision outlines.
+- `C` (or F5) – collision view in any round: red = bump shapes, green = landing surfaces and goals, blue = Frogo, plus each object's name and position and the mouse position in pixels
+- older keys still work: Shift+3 Round 8, Shift+4 pike quiz, Shift+5 sailboard ride, Shift+6 Round 9.
